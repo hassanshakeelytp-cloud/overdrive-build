@@ -1,0 +1,931 @@
+diff --git a/README.md b/README.md
+index 6d7c6a9..dfbaaa2 100644
+--- a/README.md
++++ b/README.md
+@@ -89,6 +89,19 @@ manifests retain their explicit routes. Catalog identity, checksums and archive
+ passwords are preserved. Malformed one-byte CDN probes retry with a bounded
+ 16-byte prefix while retaining exact range checks.
+ 
++### Optional TorBox-only queue transfers
++
++Settings → Downloads → TorBox only defaults to Off. Switch it On after pausing
++any active or externally handed-off downloads. New and resumed queue transfers
++then require a known TorBox HTTPS destination; unsupported routes fail rather
++than going to the original host. PKG transfers stay within Overdrive, since its
++own native transport can disable redirects with a custom request header.
++The setting does not stop existing independent console transfers, control
++catalog/cover/update traffic, or change system-wide networking. A new TorBox CDN
++domain must be reviewed before adding it to the allowlist. Transfer labels show
++the resolved initial destination, not a packet capture; when unrestricted,
++redirects may still change that destination.
++
+ ## Install in four steps
+ 
+ <p align="center">
+diff --git a/app/downloads/AddDownloads.jsx b/app/downloads/AddDownloads.jsx
+index f623cd9..b0d3313 100644
+--- a/app/downloads/AddDownloads.jsx
++++ b/app/downloads/AddDownloads.jsx
+@@ -244,6 +244,7 @@ import { FocusScope, Http, Text, View } from '@ps5-react/core';
+       };
+       void (async () => {
+         try {
++          if (settings.torboxOnly === "on" && route !== "torbox") throw new Error(t2("settings.torboxOnlyBlocked"));
+           const prepared = await preparer(route, settings).prepare(value, { onProgress: progress, signal: cancel.signal });
+           if (!live) return;
+           const id = addLink(downloadQueue(), { ...prepared, title: prepared.filename, root: chosenRoot() });
+diff --git a/app/downloads/errors.js b/app/downloads/errors.js
+index d2a1d7e..cba5cf0 100644
+--- a/app/downloads/errors.js
++++ b/app/downloads/errors.js
+@@ -48,7 +48,7 @@ import { t } from '../i18n/core.js';
+     [/resolve|connect|timeout|timed out|unreachable|receiving data|SSL|network/i, "noConnection", "checkConnection"],
+     [/SHA|hash|verification|mismatch|changed the resource|truncated/i, "damaged", "restartFromZero"]
+   ];
+-  var PLAIN = /ShadowMount|from another source holds this name/;
++  var PLAIN = /TorBox only:|ShadowMount|from another source holds this name/;
+   function explainError(error2, set = false) {
+     const message = cause(error2);
+     if (PLAIN.test(message)) return { title: message, action: "" };
+diff --git a/app/downloads/labels.js b/app/downloads/labels.js
+index 5ae91ee..a1d38bb 100644
+--- a/app/downloads/labels.js
++++ b/app/downloads/labels.js
+@@ -1,6 +1,8 @@
+ // ../pub-game-store/native/downloads/labels.js
+ // reconstructed from the esbuild bundle in eboot.bin
+ 
++import { isTorboxURL } from '../state/download-connections.js';
++import { webURL } from '../state/download-sources.js';
+ import { t } from '../i18n/core.js';
+ import { COMPLETE } from '../state/download-queue.js';
+ 
+@@ -37,9 +39,16 @@ import { COMPLETE } from '../state/download-queue.js';
+   // converts part by part (download-queue.js), so the part in flight answers first.
+   var clientOf = (job2) => {
+     const source = job2?.parts ? job2.parts[job2.partIndex] : job2;
+-    if (source?.viaRealDebrid) return "Real-Debrid";
+-    if (source?.viaTorbox) return "TorBox";
+-    return "";
++    // Label the resolved destination, not the configured account or a stale conversion flag.
++    const options = source?.options;
++    if (!options) return "";
++    if (isTorboxURL(options.url)) return "TorBox (TB)";
++    try {
++      const { host } = webURL(options.url);
++      if (host === "real-debrid.com" || host.endsWith(".real-debrid.com")) return "Real-Debrid";
++      if (host === "premiumize.me" || host.endsWith(".premiumize.me")) return "Premiumize";
++    } catch {}
++    return "DIRECT / unverified";
+   };
+ 
+ export { WAITING, clearAction, clientOf, hasStateLabel, shownState, stateLabel };
+diff --git a/app/i18n/locales/ar.json b/app/i18n/locales/ar.json
+index d18d342..6f01723 100644
+--- a/app/i18n/locales/ar.json
++++ b/app/i18n/locales/ar.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "حدّث Overdrive لنقل ملفات PKG.",
+   "files.move.cancelled": "أُلغي النقل مع الاحتفاظ بالأصل.",
+   "files.move.interrupted": "توقف النقل. افحص وحدتي التخزين.",
+-  "files.move.failed": "تعذر النقل. افحص وحدة التخزين وأعد المحاولة."
++  "files.move.failed": "تعذر النقل. افحص وحدة التخزين وأعد المحاولة.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/bn.json b/app/i18n/locales/bn.json
+index 0903249..c5561ca 100644
+--- a/app/i18n/locales/bn.json
++++ b/app/i18n/locales/bn.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "PKG সরাতে Overdrive আপডেট করুন।",
+   "files.move.cancelled": "সরানো বাতিল হয়েছে। মূল ফাইল রাখা হয়েছে।",
+   "files.move.interrupted": "সরানো বন্ধ হয়েছে। দুটি ড্রাইভ পরীক্ষা করুন।",
+-  "files.move.failed": "সরানো যায়নি। ড্রাইভ পরীক্ষা করে আবার চেষ্টা করুন।"
++  "files.move.failed": "সরানো যায়নি। ড্রাইভ পরীক্ষা করে আবার চেষ্টা করুন।",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/de.json b/app/i18n/locales/de.json
+index 50aa292..1abbcf7 100644
+--- a/app/i18n/locales/de.json
++++ b/app/i18n/locales/de.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "Overdrive zum Verschieben von PKGs aktualisieren.",
+   "files.move.cancelled": "Verschieben abgebrochen. Original bleibt erhalten.",
+   "files.move.interrupted": "Vorgang unterbrochen. Beide Laufwerke prüfen.",
+-  "files.move.failed": "Verschieben fehlgeschlagen. Laufwerk prüfen und erneut versuchen."
++  "files.move.failed": "Verschieben fehlgeschlagen. Laufwerk prüfen und erneut versuchen.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/en.json b/app/i18n/locales/en.json
+index f07a441..6eed631 100644
+--- a/app/i18n/locales/en.json
++++ b/app/i18n/locales/en.json
+@@ -729,5 +729,9 @@
+     "files.move.unsupported": "Update Overdrive to move PKG files.",
+     "files.move.cancelled": "Move cancelled. The original was kept.",
+     "files.move.interrupted": "Move interrupted. Check both drives.",
+-    "files.move.failed": "Move failed. Check the drive and retry."
++    "files.move.failed": "Move failed. Check the drive and retry.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/es.json b/app/i18n/locales/es.json
+index dd1f37a..56ffeee 100644
+--- a/app/i18n/locales/es.json
++++ b/app/i18n/locales/es.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "Actualiza Overdrive para mover archivos PKG.",
+   "files.move.cancelled": "Movimiento cancelado. Se conservó el original.",
+   "files.move.interrupted": "Movimiento interrumpido. Revisa ambas unidades.",
+-  "files.move.failed": "No se pudo mover. Revisa la unidad y reinténtalo."
++  "files.move.failed": "No se pudo mover. Revisa la unidad y reinténtalo.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/fa.json b/app/i18n/locales/fa.json
+index 00cde48..3cf7c9b 100644
+--- a/app/i18n/locales/fa.json
++++ b/app/i18n/locales/fa.json
+@@ -638,5 +638,9 @@
+     "files.move.unsupported": "برای انتقال PKG، برنامه Overdrive را به‌روز کنید.",
+     "files.move.cancelled": "انتقال لغو شد و فایل اصلی حفظ شد.",
+     "files.move.interrupted": "انتقال قطع شد. هر دو درایو را بررسی کنید.",
+-    "files.move.failed": "انتقال ناموفق بود. درایو را بررسی و دوباره تلاش کنید."
++    "files.move.failed": "انتقال ناموفق بود. درایو را بررسی و دوباره تلاش کنید.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/fr.json b/app/i18n/locales/fr.json
+index faefa23..ce7b670 100644
+--- a/app/i18n/locales/fr.json
++++ b/app/i18n/locales/fr.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "Mettez Overdrive à jour pour déplacer les PKG.",
+   "files.move.cancelled": "Déplacement annulé. Original conservé.",
+   "files.move.interrupted": "Déplacement interrompu. Vérifiez les deux disques.",
+-  "files.move.failed": "Échec du déplacement. Vérifiez le disque et réessayez."
++  "files.move.failed": "Échec du déplacement. Vérifiez le disque et réessayez.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/hi.json b/app/i18n/locales/hi.json
+index 2fc1f59..4ad1389 100644
+--- a/app/i18n/locales/hi.json
++++ b/app/i18n/locales/hi.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "PKG ले जाने के लिए Overdrive अपडेट करें।",
+   "files.move.cancelled": "प्रक्रिया रद्द हुई। मूल फ़ाइल सुरक्षित है।",
+   "files.move.interrupted": "प्रक्रिया रुक गई। दोनों ड्राइव जाँचें।",
+-  "files.move.failed": "फ़ाइल ले जाना विफल रहा। ड्राइव जाँचकर फिर कोशिश करें।"
++  "files.move.failed": "फ़ाइल ले जाना विफल रहा। ड्राइव जाँचकर फिर कोशिश करें।",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/id.json b/app/i18n/locales/id.json
+index 0ce8e6a..a27a30a 100644
+--- a/app/i18n/locales/id.json
++++ b/app/i18n/locales/id.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "Perbarui Overdrive untuk memindahkan PKG.",
+   "files.move.cancelled": "Pemindahan dibatalkan. File asli tetap disimpan.",
+   "files.move.interrupted": "Pemindahan terputus. Periksa kedua drive.",
+-  "files.move.failed": "Pemindahan gagal. Periksa drive lalu coba lagi."
++  "files.move.failed": "Pemindahan gagal. Periksa drive lalu coba lagi.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/it.json b/app/i18n/locales/it.json
+index 8077073..84c3e3f 100644
+--- a/app/i18n/locales/it.json
++++ b/app/i18n/locales/it.json
+@@ -710,5 +710,9 @@
+   "files.move.unsupported": "Aggiorna Overdrive per spostare i PKG.",
+   "files.move.cancelled": "Spostamento annullato. Originale conservato.",
+   "files.move.interrupted": "Spostamento interrotto. Controlla entrambi i dischi.",
+-  "files.move.failed": "Spostamento non riuscito. Controlla il disco e riprova."
++  "files.move.failed": "Spostamento non riuscito. Controlla il disco e riprova.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/ja.json b/app/i18n/locales/ja.json
+index 13604b3..275baab 100644
+--- a/app/i18n/locales/ja.json
++++ b/app/i18n/locales/ja.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "PKGを移動するにはOverdriveを更新してください。",
+   "files.move.cancelled": "移動を中止しました。元のファイルは保持されています。",
+   "files.move.interrupted": "移動が中断されました。両方のドライブを確認してください。",
+-  "files.move.failed": "移動に失敗しました。ドライブを確認して再試行してください。"
++  "files.move.failed": "移動に失敗しました。ドライブを確認して再試行してください。",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/nl.json b/app/i18n/locales/nl.json
+index cdc152b..9a4c4f8 100644
+--- a/app/i18n/locales/nl.json
++++ b/app/i18n/locales/nl.json
+@@ -649,5 +649,9 @@
+     "files.move.unsupported": "Werk Overdrive bij om PKG-bestanden te verplaatsen.",
+     "files.move.cancelled": "Verplaatsen geannuleerd. Origineel behouden.",
+     "files.move.interrupted": "Verplaatsen onderbroken. Controleer beide schijven.",
+-    "files.move.failed": "Verplaatsen mislukt. Controleer de schijf en probeer opnieuw."
++    "files.move.failed": "Verplaatsen mislukt. Controleer de schijf en probeer opnieuw.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/pl.json b/app/i18n/locales/pl.json
+index 81b4d95..f75cd05 100644
+--- a/app/i18n/locales/pl.json
++++ b/app/i18n/locales/pl.json
+@@ -729,5 +729,9 @@
+     "files.move.unsupported": "Zaktualizuj Overdrive, aby przenosić pliki PKG.",
+     "files.move.cancelled": "Przenoszenie anulowano. Oryginał zachowano.",
+     "files.move.interrupted": "Przenoszenie przerwano. Sprawdź oba dyski.",
+-    "files.move.failed": "Nie udało się przenieść. Sprawdź dysk i spróbuj ponownie."
++    "files.move.failed": "Nie udało się przenieść. Sprawdź dysk i spróbuj ponownie.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/pt-BR.json b/app/i18n/locales/pt-BR.json
+index 8d57c59..be4ed5a 100644
+--- a/app/i18n/locales/pt-BR.json
++++ b/app/i18n/locales/pt-BR.json
+@@ -637,5 +637,9 @@
+   "files.move.unsupported": "Atualize o Overdrive para mover arquivos PKG.",
+   "files.move.cancelled": "Movimentação cancelada. Original mantido.",
+   "files.move.interrupted": "Movimentação interrompida. Verifique as duas unidades.",
+-  "files.move.failed": "Falha ao mover. Verifique a unidade e tente novamente."
++  "files.move.failed": "Falha ao mover. Verifique a unidade e tente novamente.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/pt-PT.json b/app/i18n/locales/pt-PT.json
+index 43a99ae..52eda9a 100644
+--- a/app/i18n/locales/pt-PT.json
++++ b/app/i18n/locales/pt-PT.json
+@@ -653,5 +653,9 @@
+     "files.move.unsupported": "Atualiza o Overdrive para mover ficheiros PKG.",
+     "files.move.cancelled": "Movimento cancelado. Original mantido.",
+     "files.move.interrupted": "Movimento interrompido. Verifica as duas unidades.",
+-    "files.move.failed": "Falha ao mover. Verifica a unidade e tenta novamente."
+-}
++    "files.move.failed": "Falha ao mover. Verifica a unidade e tenta novamente.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
++}
+diff --git a/app/i18n/locales/ru.json b/app/i18n/locales/ru.json
+index 91f5dd0..1409359 100644
+--- a/app/i18n/locales/ru.json
++++ b/app/i18n/locales/ru.json
+@@ -638,5 +638,9 @@
+   "files.move.unsupported": "Обновите Overdrive для переноса PKG.",
+   "files.move.cancelled": "Перенос отменён. Оригинал сохранён.",
+   "files.move.interrupted": "Перенос прерван. Проверьте оба диска.",
+-  "files.move.failed": "Не удалось перенести файл. Проверьте диск и повторите."
++  "files.move.failed": "Не удалось перенести файл. Проверьте диск и повторите.",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/ur.json b/app/i18n/locales/ur.json
+index 56461bd..ca8277c 100644
+--- a/app/i18n/locales/ur.json
++++ b/app/i18n/locales/ur.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "PKG منتقل کرنے کے لیے Overdrive اپ ڈیٹ کریں۔",
+   "files.move.cancelled": "منتقلی منسوخ ہوئی۔ اصل فائل محفوظ ہے۔",
+   "files.move.interrupted": "منتقلی رک گئی۔ دونوں ڈرائیوز چیک کریں۔",
+-  "files.move.failed": "منتقلی ناکام ہوئی۔ ڈرائیو چیک کر کے دوبارہ کوشش کریں۔"
++  "files.move.failed": "منتقلی ناکام ہوئی۔ ڈرائیو چیک کر کے دوبارہ کوشش کریں۔",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/zh-Hans.json b/app/i18n/locales/zh-Hans.json
+index d3fea47..afd075d 100644
+--- a/app/i18n/locales/zh-Hans.json
++++ b/app/i18n/locales/zh-Hans.json
+@@ -621,5 +621,9 @@
+   "files.move.unsupported": "请更新 Overdrive 以移动 PKG 文件。",
+   "files.move.cancelled": "移动已取消，原文件已保留。",
+   "files.move.interrupted": "移动已中断，请检查两个硬盘。",
+-  "files.move.failed": "移动失败，请检查硬盘后重试。"
++  "files.move.failed": "移动失败，请检查硬盘后重试。",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/i18n/locales/zh-Hant.json b/app/i18n/locales/zh-Hant.json
+index 9e6663a..5e5fa94 100644
+--- a/app/i18n/locales/zh-Hant.json
++++ b/app/i18n/locales/zh-Hant.json
+@@ -653,5 +653,9 @@
+   "files.move.unsupported": "請更新 Overdrive 以移動 PKG 檔案。",
+   "files.move.cancelled": "移動已取消，原始檔案已保留。",
+   "files.move.interrupted": "移動已中斷，請檢查兩個硬碟。",
+-  "files.move.failed": "移動失敗，請檢查硬碟後再試。"
++  "files.move.failed": "移動失敗，請檢查硬碟後再試。",
++    "settings.torboxOnly": "TorBox only",
++    "settings.torboxOnlyDetail": "Restrict new and resumed queue transfers to known TorBox HTTPS hosts. Direct routes and redirects are blocked. Pause other active transfers first.",
++    "settings.torboxOnlyOff": "Allow the regular download routes, including direct fallback.",
++    "settings.torboxOnlyBlocked": "TorBox only: this download service is blocked."
+ }
+diff --git a/app/state/catalog-realdebrid.js b/app/state/catalog-realdebrid.js
+index 028e034..dc69a3c 100644
+--- a/app/state/catalog-realdebrid.js
++++ b/app/state/catalog-realdebrid.js
+@@ -20,6 +20,7 @@ function createCatalogRealDebridResolver({ http, getSettings, saveSettings, fall
+   }
+ 
+   async function resolve(release, context = {}) {
++    if (context.torboxOnly) return fallback.resolve(release, context);
+     const settings = getSettings();
+     if (!context.catalog || !settings.realdebrid || context.directURL || release.manifestUrl ||
+         release.headers && Object.keys(release.headers).length) return fallback.resolve(release, context);
+diff --git a/app/state/catalog-realdebrid.test.mjs b/app/state/catalog-realdebrid.test.mjs
+index 4c152d5..0653790 100644
+--- a/app/state/catalog-realdebrid.test.mjs
++++ b/app/state/catalog-realdebrid.test.mjs
+@@ -126,3 +126,10 @@ test('phone login renewal is saved and used for both host status and unrestricti
+   assert.equal(requests[2].options.headers.Authorization, 'Bearer new');
+   assert.equal(new URLSearchParams(requests[2].options.body).get('link'), URL);
+ });
++
++test('TorBox-only bypasses Real-Debrid even when configured', async () => {
++  const f = fixture();
++  await f.resolve(release(), { catalog: true, torboxOnly: true });
++  assert.equal(f.calls.length, 0);
++  assert.equal(f.originals[0].context.torboxOnly, true);
++});
+diff --git a/app/state/catalog-torbox-queue.test.mjs b/app/state/catalog-torbox-queue.test.mjs
+index d69ab2d..fdff157 100644
+--- a/app/state/catalog-torbox-queue.test.mjs
++++ b/app/state/catalog-torbox-queue.test.mjs
+@@ -5,9 +5,9 @@ register(new URL('./download-queue-test-loader.mjs', import.meta.url), import.me
+ const { createDownloadQueue } = await import('./download-queue.js');
+ const { createCatalogTorboxResolver } = await import('./catalog-torbox.js');
+ 
+-function fixture({ gameId = 'PPSA99900', parts = false, waitParts = true, expireFirst = false, realdebrid = false, background = false, partURL = 'https://datanodes.to/abc/part1' } = {}) {
++function fixture({ gameId = 'PPSA99900', parts = false, waitParts = true, expireFirst = false, realdebrid = false, background = false, partURL = 'https://datanodes.to/abc/part1', strict = false, torboxURL = 'https://download.tb-cdn.st/demo.exfat', manifest = false, directURL = null, failFirst = false } = {}) {
+   const files = new Map(), directories = new Set(['/data']);
+-  const contexts = [], transport = [], reports = [];
++  const contexts = [], transport = [], reports = [], fallbackCalls = [];
+   const fs = {
+     exists: path => files.has(path) || directories.has(path),
+     stat: path => directories.has(path) ? { isDirectory: true, device: 1, inode: 1, modified: 0 }
+@@ -21,10 +21,10 @@ function fixture({ gameId = 'PPSA99900', parts = false, waitParts = true, expire
+     http: { request: async () => ({ status: 200, text: async () => JSON.stringify({ success: true,
+       data: [{ domains: ['datanodes.to'], status: true }] }) }) },
+     getKey: () => 'test-key', log() {},
+-    fallback: { resolve: async entry => ({ url: entry.url }) },
++    fallback: { resolve: async entry => { fallbackCalls.push(entry); return { url: entry.url }; } },
+     createClient: () => ({ prepare: async (_, { onProgress }) => {
+       onProgress({ progress: 0.5 });
+-      return { url: 'https://download.tb-cdn.st/demo.exfat', sizeBytes: 1234 };
++      return { url: torboxURL, sizeBytes: 1234 };
+     } }),
+   });
+   const sources = { async resolve(entry, context) {
+@@ -33,9 +33,12 @@ function fixture({ gameId = 'PPSA99900', parts = false, waitParts = true, expire
+     if (realdebrid) return { url: 'https://node.real-debrid.com/file.zip', viaRealDebrid: true, expectedBytes: 1234 };
+     return auto.resolve(entry, context);
+   } };
+-  const queue = createDownloadQueue({ fs, dataDir: '/data', platform: 'desktop', background, sources,
++  const queue = createDownloadQueue({ fs, dataDir: '/data', platform: 'desktop', background, sources, torboxOnly: () => typeof strict === "function" ? strict() : strict,
+     downloads: { enqueue(options) {
+       transport.push(options);
++      if (failFirst && transport.length === 1) return {
++        done: Promise.reject(new Error('Transfer interrupted')), subscribe: () => () => {}, cancel() {},
++      };
+       if (expireFirst && transport.length === 1) return {
+         done: Promise.reject(new Error('HTTP 403; browser verification required')),
+         subscribe: () => () => {}, cancel() {},
+@@ -49,12 +52,12 @@ function fixture({ gameId = 'PPSA99900', parts = false, waitParts = true, expire
+   });
+   queue.subscribe(jobs => { if (jobs[0]?.message) reports.push(jobs[0].message); });
+   const release = { id: 'source', filename: 'demo.exfat', format: 'exfat',
+-    url: 'https://datanodes.to/abc/demo.exfat', sizeBytes: 999, archivePassword: 'keep-me',
++    url: directURL || 'https://datanodes.to/abc/demo.exfat', ...(manifest ? {manifestUrl: 'https://example.test/manifest'} : {}), sizeBytes: 999, archivePassword: 'keep-me',
+     ...(gameId === 'link' ? { link: true } : {}),
+     ...(parts ? { parts: [{ number: 1, sources: [{ url: partURL }] }] } : {}),
+   };
+   const id = queue.enqueue({ id: gameId, title: 'Demo' }, release, '/data');
+-  return { queue, id, contexts, transport, reports };
++  return { queue, id, contexts, transport, reports, fallbackCalls };
+ }
+ 
+ async function until(predicate) {
+@@ -139,3 +142,45 @@ test('Real-Debrid conversion can refresh an expired catalog URL without leaking
+   assert.equal(f.transport[0].viaRealDebrid, undefined);
+   assert.equal(f.transport[0].connections, 64, 'the native Real-Debrid policy still applies separately');
+ });
++
++test('TorBox-only uses the CDN, disables native redirects and never hands off a direct fallback', async () => {
++  const f = fixture({ strict: true });
++  await until(() => f.transport.length);
++  assert.equal(f.transport[0].url, 'https://download.tb-cdn.st/demo.exfat');
++  assert.deepEqual(f.transport[0].headers, { Accept: '*/*' });
++  assert.equal(f.contexts[0].context.torboxOnly, true);
++});
++
++test('TorBox-only blocks unsupported hosts and spoofed conversion URLs before transfer', async () => {
++  for (const options of [{ directURL: 'https://example.test/file' }, { torboxURL: 'https://tb-cdn.st.example/file' }, { gameId: 'link' }, { manifest: true }]) {
++    const f = fixture({ strict: true, ...options });
++    await until(() => f.queue.snapshot()[0]?.state === 'failed');
++    assert.match(f.queue.snapshot()[0].error, /TorBox only/);
++    assert.deepEqual(f.transport, []);
++    assert.deepEqual(f.fallbackCalls, []);
++  }
++});
++
++test('TorBox-only allows a pasted known CDN URL, with redirects blocked', async () => {
++  const f = fixture({ strict: true, gameId: 'link', directURL: 'https://download.tb-cdn.io/demo.exfat' });
++  await until(() => f.transport.length);
++  assert.deepEqual(f.transport[0].headers, { Accept: '*/*' });
++});
++
++test('TorBox-only applies to each multipart transfer', async () => {
++  const f = fixture({ strict: true, parts: true, waitParts: false });
++  await until(() => f.transport.length);
++  assert.deepEqual(f.transport[0].headers, { Accept: '*/*' });
++});
++
++test('enabling TorBox-only blocks a resumed saved direct transfer before it contacts the host', async () => {
++  let strict = false;
++  const f = fixture({ strict: () => strict, failFirst: true, directURL: 'https://example.test/file' });
++  await until(() => f.queue.snapshot()[0]?.state === 'failed');
++  assert.equal(f.transport.length, 1);
++  strict = true;
++  f.queue.resume(f.id);
++  await until(() => f.queue.snapshot()[0]?.state === 'failed');
++  assert.match(f.queue.snapshot()[0].error, /TorBox only/);
++  assert.equal(f.transport.length, 1);
++});
+diff --git a/app/state/catalog-torbox.js b/app/state/catalog-torbox.js
+index 96294f5..fbeecf1 100644
+--- a/app/state/catalog-torbox.js
++++ b/app/state/catalog-torbox.js
+@@ -1,6 +1,7 @@
+ // Automatically prepare supported catalog hosts through the user's saved TorBox
+ // account. A failed/offline service leaves the original source available.
+ import { createTorbox } from './torbox.js';
++import { isTorboxURL } from './download-connections.js';
+ import { webURL } from './download-sources.js';
+ 
+ const HOSTERS = 'https://api.torbox.app/v1/api/webdl/hosters';
+@@ -30,7 +31,7 @@ function createCatalogTorboxResolver({ http, getKey, fallback, now = Date.now,
+ 
+   async function hosters(signal) {
+     if (now() < expires) return cached;
+-    const response = await http.request(HOSTERS, { signal, maxBytes: 1024 * 1024 });
++    const response = await http.request(HOSTERS, { signal, maxBytes: 1024 * 1024, followRedirects: false });
+     if (response.status < 200 || response.status >= 300) throw new Error('Host list unavailable');
+     const body = JSON.parse(await response.text());
+     if (!body?.success || !Array.isArray(body.data)) throw new Error('Invalid host list');
+@@ -41,35 +42,45 @@ function createCatalogTorboxResolver({ http, getKey, fallback, now = Date.now,
+ 
+   /** Reports the skip before the host's own resolver runs, since that one may throw to ask for the browser. */
+   function skipped(release, context, skip) {
++    if (context.torboxOnly) throw new Error("TorBox only: conversion unavailable; direct download blocked.");
+     context.onTorboxSkip?.(skip);
+     return fallback.resolve(release, context);
+   }
+ 
+   async function resolve(release, context = {}) {
+     const key = getKey();
++    // In restricted mode the ordinary resolver must never receive the source URL.
++    const original = context.directURL || release.browserUrl || release.url;
++    const restricted = context.torboxOnly === true;
++    const otherwise = () => restricted
++      ? Promise.reject(new Error("TorBox only: no eligible TorBox route; direct download blocked."))
++      : fallback.resolve(release, context);
++    if (restricted && (release.manifestUrl || release.headers && Object.keys(release.headers).length)) return otherwise();
++    if (restricted && isTorboxURL(original)) return { url: original, rejectHtml: true, viaTorbox: true };
++    if (restricted && (!context.catalog || !key || context.directURL)) return otherwise();
+     // Captured/manual links and split manifests retain their explicit route.
+     if (!context.catalog || !key || context.directURL || release.manifestUrl ||
+-        release.headers && Object.keys(release.headers).length) return fallback.resolve(release, context);
++        release.headers && Object.keys(release.headers).length) return otherwise();
+     const url = release.browserUrl || release.url;
+     let host, entry;
+     try {
+       host = webURL(url).host;
+       entry = matchingHost(await hosters(context.signal), host);
+-      if (!entry) return fallback.resolve(release, context);
++      if (!entry) return otherwise();
+       if (entry.status !== true) {
+-        log(`[torbox-auto] ${host} is offline at TorBox; using the original source`);
++        log(`[torbox-auto] ${host} is offline at TorBox; ${restricted ? "blocking the direct route" : "using the original source"}`);
+         return skipped(release, context, { reason: 'offline', host });
+       }
+     } catch (error) {
+       if (context.signal?.aborted || error.name === 'AbortError') throw error;
+       // Back off after an outage instead of querying the API for every catalog row.
+       cached = []; expires = now() + 30e3;
+-      log('[torbox-auto] Host list unavailable; using the original source');
+-      return fallback.resolve(release, context);
++      log(`[torbox-auto] Host list unavailable; ${restricted ? "blocking the direct route" : "using the original source"}`);
++      return otherwise();
+     }
+     const limitBytes = overLinkLimit(entry, release.sizeBytes);
+     if (limitBytes) {
+-      log(`[torbox-auto] ${host} links are limited to ${limitBytes} bytes at TorBox and this file is ${release.sizeBytes}; using the original source`);
++      log(`[torbox-auto] ${host} links are limited to ${limitBytes} bytes at TorBox and this file is ${release.sizeBytes}; ${restricted ? "blocking the direct route" : "using the original source"}`);
+       return skipped(release, context, { reason: 'size', host, limitBytes });
+     }
+     let reason = 'failed';
+@@ -83,6 +94,7 @@ function createCatalogTorboxResolver({ http, getKey, fallback, now = Date.now,
+       // Validate the result without changing the catalog release, its identity,
+       // archive password, hashes, or the selected storage location.
+       webURL(prepared.url);
++      if (restricted && !isTorboxURL(prepared.url)) throw new Error("Unrecognized TorBox CDN.");
+       log(`[torbox-auto] ${host} converted through TorBox`);
+       return { url: prepared.url, rejectHtml: true, viaTorbox: true,
+         ...(Number.isSafeInteger(prepared.sizeBytes) && prepared.sizeBytes > 0
+@@ -91,7 +103,7 @@ function createCatalogTorboxResolver({ http, getKey, fallback, now = Date.now,
+       if (context.signal?.aborted || error.name === 'AbortError') throw error;
+       // Never log API errors/URLs here: their text can contain the user's key.
+       if (TOO_BIG.test(error?.message || '')) reason = 'size';
+-      log(`[torbox-auto] Conversion failed for ${host}${reason === 'size' ? ' (file too big)' : ''}; using the original source`);
++      log(`[torbox-auto] Conversion failed for ${host}${reason === 'size' ? ' (file too big)' : ''}; ${restricted ? "blocking the direct route" : "using the original source"}`);
+     } finally {
+       context.onProgress?.(null);
+     }
+diff --git a/app/state/client-label.test.mjs b/app/state/client-label.test.mjs
+index 89d5527..aa03c98 100644
+--- a/app/state/client-label.test.mjs
++++ b/app/state/client-label.test.mjs
+@@ -5,18 +5,22 @@ import test from 'node:test';
+ register(new URL('./download-queue-test-loader.mjs', import.meta.url), import.meta.url);
+ const {clientOf} = await import('../downloads/labels.js');
+ 
+-// The game page and the queue's row say "Via TorBox" / "Via Real-Debrid" from this one answer, so a
+-// download that a service fetched is never shown as coming from the host it was offered as.
++test('a known TorBox destination is labeled, including manually prepared URLs', () => {
++  assert.equal(clientOf({options: {url: 'https://download.tb-cdn.io/file'}}), 'TorBox (TB)');
++  assert.equal(clientOf({options: {url: 'https://node.real-debrid.com/file'}}), 'Real-Debrid');
++  assert.equal(clientOf({options: {url: 'https://dl.premiumize.me/file'}}), 'Premiumize');
++});
+ 
+-test('a converted job names the service that fetched it', () => {
+-  assert.equal(clientOf({viaTorbox: true}), 'TorBox');
+-  assert.equal(clientOf({viaRealDebrid: true}), 'Real-Debrid');
+-  assert.equal(clientOf({id: 'CUSA00000', state: 'downloading'}), '', 'an ordinary download names no service');
+-  assert.equal(clientOf(undefined), '', 'no job, nothing to say');
++test('flags alone cannot mislabel a pending, stale or unverified route', () => {
++  assert.equal(clientOf({viaTorbox: true}), '');
++  assert.equal(clientOf({viaTorbox: true, options: {url: 'https://tb-cdn.io.example/file'}}), 'DIRECT / unverified');
++  assert.equal(clientOf({options: {url: 'https://example.com/file'}}), 'DIRECT / unverified');
++  assert.equal(clientOf({options: {pieces: [{url: 'https://example.com/file'}]}}), 'DIRECT / unverified');
++  assert.equal(clientOf(undefined), '');
+ });
+ 
+-test('a multi-part set names the part in flight, not the job', () => {
+-  const job = {parts: [{viaTorbox: true}, {viaRealDebrid: true}], partIndex: 1};
+-  assert.equal(clientOf(job), 'Real-Debrid');
+-  assert.equal(clientOf({...job, partIndex: 0}), 'TorBox');
++test('a multi-part set names the resolved part in flight', () => {
++  const job = {parts: [{options: {url: 'https://download.tb-cdn.st/a'}}, {options: {url: 'https://example.com/b'}}], partIndex: 1};
++  assert.equal(clientOf(job), 'DIRECT / unverified');
++  assert.equal(clientOf({...job, partIndex: 0}), 'TorBox (TB)');
+ });
+diff --git a/app/state/download-connections.js b/app/state/download-connections.js
+index e83b202..e835e19 100644
+--- a/app/state/download-connections.js
++++ b/app/state/download-connections.js
+@@ -16,6 +16,11 @@ function onDomain(options, domains) {
+   }
+ }
+ 
++/** Only HTTPS URLs on the known TorBox/CDN domains qualify for the restricted route. */
++function isTorboxURL(url) {
++  return typeof url === 'string' && url.startsWith('https://') && onDomain({ url }, TORBOX);
++}
++
+ function downloadConnections(options, viaTorbox = false) {
+   return viaTorbox || onDomain(options, TORBOX) ? 16 : 64;
+ }
+@@ -29,4 +34,4 @@ function freshRangeBytes(options, viaTorbox = false) {
+   return viaTorbox || onDomain(options, TORBOX) ? TORBOX_RANGE_BYTES : RANGE_BYTES;
+ }
+ 
+-export { backgroundConnections, downloadConnections, freshRangeBytes };
++export { backgroundConnections, downloadConnections, freshRangeBytes, isTorboxURL };
+diff --git a/app/state/download-queue.js b/app/state/download-queue.js
+index d427973..ea33c5c 100644
+--- a/app/state/download-queue.js
++++ b/app/state/download-queue.js
+@@ -10,7 +10,7 @@
+ import { INCOMPLETE_PART, STALE_PARTIAL, cause } from '../downloads/errors.js';
+ import { t } from '../i18n/core.js';
+ import { archivePassword } from './archive-password.js';
+-import { backgroundConnections, downloadConnections, freshRangeBytes } from './download-connections.js';
++import { backgroundConnections, downloadConnections, freshRangeBytes, isTorboxURL } from './download-connections.js';
+ import { BrowserRequired, archiveRefusal, cancellation, createSourceResolver, sourceKind, webURL } from './download-sources.js';
+ import { LINK_PREFIX, captureAnchor, linkForLog, otherSourceLink, validateCapturedLink } from './browser-links.js';
+ import { readJSON } from './read-json.js';
+@@ -255,6 +255,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+     stateDir: stateDir2 = `${dataDir}/overdrive`,
+     platform,
+     background = false,
++    torboxOnly = () => false,
+     notifications,
+     power,
+     linking,
+@@ -278,6 +279,14 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+     const backup = `${file}.bak`;
+     const listeners4 = /* @__PURE__ */ new Set();
+     sources ?? (sources = createSourceResolver({ http }));
++    // Strict transfers use the in-app native transport, not the console's independent
++    // installer. In this framework a custom header disables automatic redirects.
++    function restrictedOptions(options) {
++      if (!isTorboxURL(options?.url) || options.archive || options.pieces || options.mirrors?.length ||
++          Object.keys(options.headers || {}).length)
++        throw refusal("TorBox only: unverified download route blocked. Restart with a TorBox source.");
++      return { ...options, headers: { Accept: "*/*" } };
++    }
+     const captures = /* @__PURE__ */ new Map();
+     // The packages this session serves to the console's own download: rest mode would suspend the app
+     // and cut them, so the console stays awake while the app runs with one.
+@@ -458,6 +467,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+       for (const job2 of jobs) {
+         const proxy = job2.proxy;
+         if (!proxy || proxy.done) continue;
++        if (torboxOnly()) continue; // Do not reopen independent legacy transfers in restricted mode.
+         if (Date.now() - (proxy.since || 0) > SERVE_FOR_MS) {
+           proxy.done = true;
+           continue;
+@@ -568,6 +578,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+       const authenticatedArchive = archiveAuth?.enabled?.() && archiveAuth.isArchive(source.browserUrl || source.url || "");
+       return {
+         signal, directURL: job2.directURL,
++        torboxOnly: active2?.torboxOnly === true,
+         catalog: job2.gameId !== "link" && !job2.release.link && !authenticatedArchive,
+         onTorboxSkip: (skip) => announceTorboxSkip(job2, skip),
+         onProgress(report) {
+@@ -1110,6 +1121,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         return;
+       }
+       try {
++        active2.torboxOnly = torboxOnly();
+         active2.cancel = cancellation();
+         const signal = active2.cancel.signal;
+         job2.state = "resolving";
+@@ -1123,6 +1135,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         if (job2.routing) finishRouting(job2);
+         if (!job2.options) {
+           if (job2.release.manifestUrl) {
++            if (active2.torboxOnly) throw refusal("TorBox only: manifest download blocked.");
+             const response = await http.request(job2.release.manifestUrl, { maxBytes: 4 * 1024 * 1024, signal });
+             if (!response.ok) throw new Error(`Manifest HTTP ${response.status}. Choose another source or retry.`);
+             job2.options = formats.manifest(await response.json());
+@@ -1148,11 +1161,12 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         // Archive.org's restricted items need the account's cookies (archive-account.js). The flag
+         // stays on the job; the cookies themselves go on the transfer alone, never into the queue.
+         if (job2.options) {
+-          if (archiveAuth?.enabled?.() && archiveAuth.isArchive(job2.release.browserUrl || job2.release.url || "")) job2.options.archive = true;
++          if (!active2.torboxOnly && archiveAuth?.enabled?.() && archiveAuth.isArchive(job2.release.browserUrl || job2.release.url || "")) job2.options.archive = true;
+           else delete job2.options.archive;
+         }
+         if (job2.state === "pausing") return;
+-        if (await streamed(job2, signal) || job2.state === "pausing") return;
++        if (active2.torboxOnly) restrictedOptions(job2.options);
++        if ((!active2.torboxOnly && await streamed(job2, signal)) || job2.state === "pausing") return;
+         const root2 = storageIdentity(job2);
+         if (!job2.rootIdentity) {
+           job2.rootIdentity = root2;
+@@ -1190,6 +1204,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         // Archive.org's nodes shed parallel ranges when many arrive together (an HTTP 503 reads as
+         // "Server is busy"): four connections there, the sixty-four the other hosts take.
+         // 1.1.5 test: restore the pre-service host policy, including in the background.
++        if (active2.torboxOnly) transfer = restrictedOptions(transfer);
+         const connections = job2.options.archive ? 4 : downloadConnections(transfer, job2.viaTorbox);
+         task = downloads.enqueue({ ...transfer, rejectHtml: true, mirrors: void 0, connections, adaptive: true, rangeBytes: job2.options.rangeBytes, destination: job2.downloadDestination, storageRoot: job2.root, recoverCompleted: true });
+         active2.task = task;
+@@ -1248,7 +1263,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         // restricted or removed item, so it reads as a dead link — unless the account's session
+         // expired: that signs in again once, then retries from the archival URL (the node may have
+         // changed). The cookies are not the file's problem, so a second refusal stays a dead link.
+-        const refused = archiveRefusal(job2.parts ? job2.currentSource : job2.release, cause(error2.message));
++        const refused = !active2.torboxOnly && archiveRefusal(job2.parts ? job2.currentSource : job2.release, cause(error2.message));
+         if (refused && job2.options?.archive && archiveAuth && !job2.reauthTried) {
+           job2.reauthTried = true;
+           try {
+@@ -1269,8 +1284,10 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+         const unwritten = !(job2.parts ? job2.parts[job2.partIndex]?.written : job2.written);
+         const expired = !refused && job2.capturedLink && unwritten && /HTTP (?:401|403|404|410)/.test(cause(error2.message));
+         if (expired) console.log("[download-queue] the captured link expired while queued; asking for the check again");
+-        const browser = !refused && (expired || error2 instanceof BrowserRequired || /browser verification required/i.test(cause(error2.message)));
+-        const retried = job2.state !== "pausing" && !job2.cancelling && browser && active2.transferring && reresolve(job2);
++        const browser = !active2.torboxOnly && !refused && (expired || error2 instanceof BrowserRequired || /browser verification required/i.test(cause(error2.message)));
++        const expiredTorbox = active2.torboxOnly && active2.transferring &&
++          /HTTP (?:401|403|404|410)\b/.test(cause(error2.message));
++        const retried = job2.state !== "pausing" && !job2.cancelling && (browser || expiredTorbox) && active2.transferring && reresolve(job2);
+         // A source that fails stays failed: the player picks another (the automatic switch to an
+         // "equivalent" source was removed on 2026-10-16 at the user's request).
+         if (!retried && job2.state !== "pausing") {
+@@ -1773,7 +1790,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+             change();
+           }
+           const task = downloads.enqueue({
+-            ...part.options,
++            ...(active2.torboxOnly ? restrictedOptions(part.options) : part.options),
+             rejectHtml: true,
+             connections: connectionsFor(part.options, part.viaTorbox, part.viaTorbox || part.viaRealDebrid),
+             adaptive: true,
+@@ -2185,6 +2202,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+     }
+     function continueJob(job2, url, verifiedOptions) {
+       if (job2.state !== "awaiting-browser" || active2?.job === job2) return;
++      if (torboxOnly()) throw refusal("TorBox only: browser download blocked.");
+       try {
+         webURL(url);
+       } catch (error2) {
+@@ -2593,6 +2611,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
+       openBrowser(id) {
+         const job2 = find(id);
+         if (job2.state !== "awaiting-browser") return;
++        if (torboxOnly()) throw refusal("TorBox only: browser download blocked.");
+         const source2 = job2.parts ? job2.currentSource : job2.release;
+         const viking = sourceKind(source2) === "vikingfile" || vikingLinkPage(source2);
+         const anchor = viking ? "" : captureAnchor(job2.titleId);
+diff --git a/app/state/download-services.js b/app/state/download-services.js
+index 6e1cb76..64f1260 100644
+--- a/app/state/download-services.js
++++ b/app/state/download-services.js
+@@ -10,7 +10,7 @@ import { loadList, saveList } from './saved.js';
+ 
+   var SETTINGS = "settings.json";
+   var FIELDS = {
+-    torbox: "torboxKey", realdebrid: "realdebridToken", premiumize: "premiumizeKey",
++    torboxOnly: "torboxOnly", torbox: "torboxKey", realdebrid: "realdebridToken", premiumize: "premiumizeKey",
+     address: "qbittorrentAddress", user: "qbittorrentUser", password: "qbittorrentPassword",
+     // A Real-Debrid phone login (device-login.js): its token lasts hours, these renew it.
+     realdebridRefresh: "realdebridRefresh", realdebridClient: "realdebridClient", realdebridSecret: "realdebridSecret",
+@@ -35,6 +35,7 @@ import { loadList, saveList } from './saved.js';
+     const settings = loadList(SETTINGS, "settings");
+     const text = (key) => typeof settings[key] === "string" ? settings[key] : "";
+     return {
++      torboxOnly: text(FIELDS.torboxOnly),
+       torbox: text(FIELDS.torbox).trim(), realdebrid: text(FIELDS.realdebrid).trim(), premiumize: text(FIELDS.premiumize).trim(),
+       address: text(FIELDS.address).trim(), user: text(FIELDS.user).trim(), password: text(FIELDS.password),
+       ...Object.fromEntries(REALDEBRID_LOGIN.map((field) => [field, text(FIELDS[field]).trim()]))
+@@ -69,6 +70,9 @@ import { loadList, saveList } from './saved.js';
+     }
+     if (Object.keys(next).every((field) => next[field] === current[field])) return;
+     saveList(SETTINGS, "settings", settings);
++    // Do not display a privacy setting as enabled unless the background service can read it.
++    if ("torboxOnly" in values && read2().torboxOnly !== next.torboxOnly)
++      throw new Error("TorBox only: setting could not be saved.");
+     current = next;
+     for (const listener of listeners) listener(current);
+   }
+@@ -112,4 +116,7 @@ import { loadList, saveList } from './saved.js';
+     return state;
+   }
+ 
+-export { premiumize, qbittorrent, realdebrid, serviceAddress, services, setService, setServices, torbox, useServices, reloadServices };
++  // Read durable settings for each attempt, including the independent background service.
++  const torboxOnly = () => loadList(SETTINGS, "settings").torboxOnly === "on";
++
++export { torboxOnly, premiumize, qbittorrent, realdebrid, serviceAddress, services, setService, setServices, torbox, useServices, reloadServices };
+diff --git a/app/state/downloads.js b/app/state/downloads.js
+index 4fd53ee..b54d3b3 100644
+--- a/app/state/downloads.js
++++ b/app/state/downloads.js
+@@ -8,7 +8,7 @@ import { createDownloadQueue } from './download-queue.js';
+ import { createSourceResolver } from './download-sources.js';
+ import { createCatalogTorboxResolver } from './catalog-torbox.js';
+ import { createCatalogRealDebridResolver } from './catalog-realdebrid.js';
+-import { torbox, services, setServices } from './download-services.js';
++import { torbox, torboxOnly, services, setServices } from './download-services.js';
+ import { createMockDownloadQueue } from './mock-download-queue.js';
+ import { consoleRoots } from './roots.js';
+ import { createShadowMountProbe } from './shadowmount.js';
+@@ -30,6 +30,7 @@ import { serviceAvailable,serviceClient,createServiceQueue } from './remote-serv
+     stateDir,
+     platform: Platform.OS,
+     background: Platform.isHeadless===true,
++    torboxOnly,
+     notifications: Notifications,
+     power: Power,
+     linking: Linking,
+diff --git a/app/ui/SettingsScreen.jsx b/app/ui/SettingsScreen.jsx
+index 4e455b8..b8a8429 100644
+--- a/app/ui/SettingsScreen.jsx
++++ b/app/ui/SettingsScreen.jsx
+@@ -32,7 +32,7 @@ import { formatBytes } from '../state/size.js';
+ import { URLDialog } from '../downloads/URLDialog.jsx';
+ import { PhoneSetup } from '../downloads/PhoneSetup.jsx';
+ import { RemoteSetup } from './RemoteSetup.jsx';
+-import { FileSystem, FocusScope, ScrollView, Text, View, useIsFocused } from '@ps5-react/core';
++import { FileSystem, FocusScope, Notifications, ScrollView, Text, View, useIsFocused } from '@ps5-react/core';
+ 
+   // The screen is 1920 wide and the tiles sit inside two 96 px margins, each row inset 14 more: two
+   // columns, 18 apart, come to 841 each.
+@@ -289,6 +289,10 @@ import { FileSystem, FocusScope, ScrollView, Text, View, useIsFocused } from '@p
+         else if (id === "disk") setDownloadRoot(row.value === "auto" ? null : row.value);
+         else if (id === "pkg") setPkgMode(row.value);
+         else if (id === "cleanup") setDeletePackages(row.value);
++        else if (id === "torboxOnly") {
++          try { setService("torboxOnly", row.value ? "on" : ""); }
++          catch (error) { Notifications.show("Overdrive", error.message); }
++        }
+         return;
+       }
+       if (row.phone) return setDialog({ type: "phone", service: row.phone, index });
+diff --git a/app/ui/settings-data.js b/app/ui/settings-data.js
+index d337cba..3d4ef0a 100644
+--- a/app/ui/settings-data.js
++++ b/app/ui/settings-data.js
+@@ -16,7 +16,7 @@ import { LEVELS } from './haptics.js';
+ 
+   var GROUPS = [
+     { key: "general", title: "settings.group.general", items: ["vibration", "language"] },
+-    { key: "downloads", title: "settings.group.downloads", items: ["speed", "disk", "pkg", "cleanup"] },
++    { key: "downloads", title: "settings.group.downloads", items: ["speed", "disk", "pkg", "cleanup", "torboxOnly"] },
+     { key: "services", title: "settings.group.services", items: ["torbox", "realdebrid", "premiumize", "qbittorrent"] }
+   ];
+ 
+@@ -28,6 +28,7 @@ import { LEVELS } from './haptics.js';
+     disk: { icon: "hardDrive", title: "settings.disk", lead: "settings.diskDetail" },
+     pkg: { icon: "package", title: "settings.pkgMode", lead: "settings.pkgModeDetail" },
+     cleanup: { icon: "trash", title: "settings.deletePackages", lead: "settings.deletePackagesDetail" },
++    torboxOnly: { brand: "torbox", title: "settings.torboxOnly", lead: "settings.torboxOnlyDetail" },
+     torbox: { brand: "torbox", title: "add.torboxName", lead: "settings.torboxLead" },
+     realdebrid: { brand: "realdebrid", title: "add.realdebridName", lead: "settings.realdebridLead" },
+     premiumize: { brand: "premiumize", title: "add.premiumizeName", lead: "settings.premiumizeLead" },
+@@ -63,6 +64,7 @@ import { LEVELS } from './haptics.js';
+       case "disk": return values.root ?? "auto";
+       case "pkg": return values.mode;
+       case "cleanup": return values.cleanup;
++      case "torboxOnly": return values.services.torboxOnly === "on";
+       default: return null;
+     }
+   }
+@@ -75,6 +77,7 @@ import { LEVELS } from './haptics.js';
+     if (id === "speed") return values.limit ? `${values.limit} MB/s` : t2("settings.speedUnlimited");
+     if (id === "disk") return values.root ? driveName(values.root) : t2("settings.diskAuto");
+     if (id === "pkg") return t2(`settings.pkgMode.${values.mode}`);
++    if (id === "torboxOnly") return t2(values.services.torboxOnly === "on" ? "settings.on" : "settings.off");
+     if (id === "cleanup") return t2(values.cleanup ? "settings.on" : "settings.off");
+     if (id === "qbittorrent") return values.services.address || t2("add.notSet");
+     if (SERVICES.includes(id)) {
+@@ -129,6 +132,10 @@ import { LEVELS } from './haptics.js';
+       detail: t2(MODE_DETAIL[mode]),
+       tag: mode === "overdrive" ? t2("settings.faster") : ""
+     }));
++    if (id === "torboxOnly") return [
++      { key: "on", label: t2("settings.on"), value: true },
++      { key: "off", label: t2("settings.off"), value: false }
++    ];
+     if (id === "cleanup") return [
+       { key: "on", label: t2("settings.on"), value: true },
+       { key: "off", label: t2("settings.off"), detail: t2("settings.cleanupOffDetail"), value: false }
+@@ -195,6 +202,10 @@ import { LEVELS } from './haptics.js';
+       big: t2(`settings.pkgMode.${chosen}`),
+       small: t2(MODE_DETAIL[chosen])
+     };
++    if (id === "torboxOnly") return {
++      big: t2(chosen ? "settings.on" : "settings.off"),
++      small: t2(chosen ? "settings.torboxOnlyDetail" : "settings.torboxOnlyOff")
++    };
+     if (id === "cleanup") return {
+       eyebrow: t2("settings.cleanupSide"),
+       big: t2(chosen ? "settings.on" : "settings.off"),
