@@ -1,0 +1,69 @@
+name: Build modified Overdrive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ps5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      OVERDRIVE_COMMIT: 719b6cb9d92ea2daaade70a2927cacd0ba852ba8
+      PATCH_SHA256: e6329ae599e71dbde3aa6d584bd3d2cdeb86b6531a4803c7f2359a7deb19c226
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned source and apply patch
+        run: |
+          echo "$PATCH_SHA256  overdrive-torbox-only.patch" | sha256sum -c -
+          git init overdrive
+          git -C overdrive fetch --depth 1 https://github.com/MyLuxy/overdrive.git "$OVERDRIVE_COMMIT"
+          git -C overdrive checkout --detach FETCH_HEAD
+          test "$(git -C overdrive rev-parse HEAD)" = "$OVERDRIVE_COMMIT"
+          git -C overdrive apply --check "$GITHUB_WORKSPACE/overdrive-torbox-only.patch"
+          git -C overdrive apply "$GITHUB_WORKSPACE/overdrive-torbox-only.patch"
+          printf 'var BUILD = { commit: "%s-tb-%s", built: "%s" };\n\nexport { BUILD };\n' "${OVERDRIVE_COMMIT:0:7}" "${PATCH_SHA256:0:7}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > overdrive/app/build.js
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18 llvm-18-dev cmake ninja-build nodejs npm python3-venv zlib1g-dev build-essential pkg-config unzip zip curl zstd nasm exfatprogs exfat-fuse
+          for tool in clang clang++ llvm-config; do
+            sudo ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"
+          done
+          clang --version | head -1
+          llvm-config --version
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check -r overdrive/ps5-react/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify PS5 application
+        working-directory: overdrive/ps5-react
+        run: |
+          python3 tools/build_ps5.py --app-dir "$GITHUB_WORKSPACE/overdrive/app" --llvm /usr/lib/llvm-18/bin
+          unzip -t dist/PPSA99058.zip
+
+      - name: Package verified exFAT image
+        working-directory: overdrive
+        run: |
+          sudo bash packaging/make-exfat.sh ps5-react/dist/PPSA99058 Overdrive.exfat OVERDRIVE
+          sudo chown "$(id -u):$(id -g)" Overdrive.exfat
+          fsck.exfat -n Overdrive.exfat
+          sha256sum Overdrive.exfat > Overdrive.exfat.sha256
+          cat Overdrive.exfat.sha256
+
+      - name: Upload installable image
+        uses: actions/upload-artifact@v4
+        with:
+          name: Overdrive-TorBox
+          path: |
+            overdrive/Overdrive.exfat
+            overdrive/Overdrive.exfat.sha256
+            overdrive/ps5-react/dist/PPSA99058.receipt.json
+          retention-days: 1
+          if-no-files-found: error
